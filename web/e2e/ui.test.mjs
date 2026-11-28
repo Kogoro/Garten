@@ -640,6 +640,87 @@ try {
     await oc.waitFor({ state: 'detached' });
     ok('outcomes: "Seen" takes the miss off Today');
   }
+
+  // writing specs together with an agent: readiness, a request, a suggestion applied per section, a live conversation both ways
+  {
+    const ps = 'SPEC-778';
+    const pushed = await admin.push([
+      {
+        id: ps,
+        kind: 'spec',
+        baseRev: 0,
+        fields: { title: 'Saved carts', body: '## GOAL\nKeep carts\n\n## ACCEPTANCE CRITERIA\n- Carts load fast\n' },
+      },
+    ]);
+    assert.equal(pushed[0].status, 'applied');
+    await page.evaluate(() => dispatchEvent(new Event('online')));
+    await page.evaluate((id) => (location.hash = `#/spec/${id}`), ps);
+    await page.locator('#readiness[data-ready=no] [data-code=vague]').waitFor({ timeout: 10000 });
+    assert.ok(await page.locator('#readiness [data-code=no_outcomes]').isVisible());
+    ok('pairing: a draft shows what keeps it from being ready to bloom');
+    await page.locator('#pairing [data-act=ask-agent]').click();
+    await page.fill('#ask-task', 'Make the criteria checkable and add an outcome');
+    await page.locator('[data-act=ask-send]').click();
+    await page.locator('#pairing [data-request]').waitFor({ timeout: 10000 });
+    const wlP = await tool('get_work_list');
+    const reqP = wlP.refine.find((x) => x.spec_id === ps);
+    assert.match(reqP.task, /criteria checkable/);
+    ok('pairing: "Ask an agent" puts a request on the work list of the agents');
+    const curP = (await admin.sync()).data.items.find((i) => i.id === ps);
+    const sgP = await tool('update_draft_spec', {
+      id: ps,
+      base_rev: curP.rev,
+      request_id: reqP.request_id,
+      body: '## GOAL\nKeep carts\n\n## OUTCOMES\n- Abandoned carts drop below 60 %\n\n## ACCEPTANCE CRITERIA\n- A saved cart loads in under 500 ms\n',
+      section_why: { 'ACCEPTANCE CRITERIA': '“fast” cannot be tested', OUTCOMES: 'says what the feature is for' },
+    });
+    assert.ok(sgP.suggestion);
+    await page.evaluate(() => dispatchEvent(new Event('online')));
+    const card = page.locator(`[data-suggestion="${sgP.suggestion}"]`);
+    await card.locator('[data-section="ACCEPTANCE CRITERIA"] .sg-why', { hasText: 'cannot be tested' }).waitFor({ timeout: 10000 });
+    await card.locator('[data-section="ACCEPTANCE CRITERIA"] [data-act=sg-apply]').click();
+    await card.locator('[data-section="ACCEPTANCE CRITERIA"][data-state=applied]').waitFor({ timeout: 10000 });
+    assert.match((await admin.sync()).data.items.find((i) => i.id === ps).body, /under 500 ms/);
+    await card.locator('[data-section=OUTCOMES] [data-act=sg-apply]').click();
+    await card.waitFor({ state: 'detached', timeout: 10000 });
+    await page.locator('#readiness').waitFor({ state: 'detached', timeout: 10000 });
+    ok('pairing: the agent suggests, a person applies section by section, and the draft is ready to bloom');
+    await shot(page, '05f-pairing');
+    await tool('finish_request', { request_id: reqP.request_id, summary: 'Criteria measurable, outcome added.' });
+    // a conversation started by a person …
+    await page.evaluate(() => dispatchEvent(new Event('online')));
+    await page.locator('#pairing [data-act=talk-agent]').click();
+    await page.locator('#chat-text').waitFor();
+    await page.fill('#chat-text', 'Should guests keep carts too?');
+    await page.locator('[data-act=chat-send]').click();
+    await page.locator('#chat-log .chat-msg[data-from=person]', { hasText: 'guests' }).waitFor();
+    const chatP = (await tool('get_work_list')).chats.find((x) => x.spec_id === ps);
+    assert.match(chatP.last_message.text, /guests/);
+    await tool('send_chat_message', { chat_id: chatP.chat_id, text: 'Only signed-in customers, I suggest.' });
+    await page.locator('#chat-log .chat-msg[data-from=agent]', { hasText: 'signed-in' }).waitFor({ timeout: 10000 });
+    ok('pairing: a person talks with an agent live in a conversation about the spec');
+    await page.locator('[data-act=chat-close]').click();
+    await page.locator('#chat-text').waitFor({ state: 'detached' });
+    // … and one started by the agent waits on Today
+    const started = await tool('start_chat', { spec_id: ps, topic: 'Cart lifetime', message: 'How long should a saved cart live?' });
+    await page.evaluate(() => (location.hash = '#/queue'));
+    await page.evaluate(() => dispatchEvent(new Event('online')));
+    const cc = page.locator(`[data-chat="${started.chat_id}"]`);
+    await cc.getByText('How long should a saved cart live?').waitFor({ timeout: 10000 });
+    await cc.locator('[data-act=chat-open]').click();
+    await page.locator('#chat-log .chat-msg[data-from=agent]', { hasText: 'saved cart live' }).waitFor();
+    await page.fill('#chat-text', '30 days');
+    await page.locator('[data-act=chat-send]').click();
+    const answer = await tool('read_chat', { chat_id: started.chat_id, after: 1 });
+    assert.deepEqual(
+      answer.messages.map((m) => [m.from, m.text]),
+      [['person', '30 days']],
+    );
+    ok('pairing: a conversation the agent starts waits on Today; the answer reaches the agent');
+    await page.keyboard.press('Escape');
+    await page.locator('#chat-text').waitFor({ state: 'detached' });
+    await page.evaluate(() => (location.hash = '#/'));
+  }
   await page.click('.bar [data-act=user-menu]');
   await page.getByRole('button', { name: /^Sync/ }).click();
   await page.waitForFunction(() => location.hash === '#/sync');

@@ -4,6 +4,7 @@ import https from 'node:https';
 import { createHmac } from 'node:crypto';
 import { db } from './db.js';
 import { events } from './store.js';
+import { agentListening } from './pairing.js';
 import { getTeam, TeamError, remoteOrigin } from './teams.js';
 import { encrypt, decrypt } from './secrets.js';
 import { HOOK_DEBOUNCE_MS, HOOK_ALLOW_LOCAL, PUBLIC_URL } from './config.js';
@@ -12,7 +13,8 @@ import { listChecks } from './checks.js';
 
 // release: a person approved a spec · answer: a person answered a decision · check: CI reported a failing check, or a check went stale
 // resume: a person resumed paused agents · review: a person sent an implementation back
-export const HOOK_EVENTS = ['release', 'answer', 'review', 'check', 'resume'];
+// refine: a person asked an agent to work on a draft, or wrote in a conversation with an agent
+export const HOOK_EVENTS = ['release', 'answer', 'review', 'refine', 'check', 'resume'];
 export const HOOK_FORMATS = ['full', 'text'];
 
 // ---- never call into the server's own network (SSRF): private, loopback, link-local and metadata ranges are refused (see netguard.js)
@@ -254,6 +256,7 @@ async function flush(teamId) {
   const answered = rows.filter((r) => r.kind === 'answer').map((r) => JSON.parse(r.entry));
   const checks = rows.filter((r) => r.kind === 'check').map((r) => JSON.parse(r.entry));
   const returned = rows.filter((r) => r.kind === 'review').map((r) => JSON.parse(r.entry));
+  const refine = rows.filter((r) => r.kind === 'refine').map((r) => JSON.parse(r.entry));
   const resumed = rows.some((r) => r.kind === 'resume');
   // Names, titles and notes are written by people (or other agents): one line each, shortened – they are data, not instructions.
   const one = (x, n = 200) =>
@@ -283,6 +286,16 @@ async function flush(teamId) {
       'Sent back after review (a person wants changes):',
       ...returned.map((x) => `- ${one(x.spec_id, 40)} v${x.version}: ${one(x.note, 300)}${x.by ? ` (${one(x.by, 80)})` : ''}`),
     );
+  if (refine.length)
+    lines.push(
+      '',
+      'Asked to help with a spec (see "refine" and "chats" in get_work_list):',
+      ...refine.map((x) =>
+        x.chat
+          ? `- ${one(x.spec_id, 40)}: ${one(x.by, 80) || 'a person'} wrote in the conversation "${one(x.topic, 120)}" – join it with read_chat`
+          : `- ${one(x.spec_id, 40)} (${one(x.kind, 20)}): ${one(x.task, 300)}${x.by ? ` (${one(x.by, 80)})` : ''}`,
+      ),
+    );
   if (checks.length)
     lines.push(
       '',
@@ -299,6 +312,7 @@ async function flush(teamId) {
       released.length && 'release',
       answered.length && 'answer',
       returned.length && 'review',
+      refine.length && 'refine',
       checks.length && 'check',
       resumed && 'resume',
     ]
@@ -308,6 +322,7 @@ async function flush(teamId) {
     released,
     answered,
     returned,
+    refine,
     checks,
     resumed,
     mcpUrl: `${PUBLIC_URL}/mcp`,
@@ -372,6 +387,14 @@ export function initHooks() {
   events.on('reviewed', ({ teamId, specId, version, review }) => {
     if (review?.verdict === 'returned')
       queue(teamId, 'review', specId, { spec_id: specId, version, note: review.note, criteria: review.criteria, by: review.by });
+  });
+  // a person asks an agent for help with a draft, or writes in a conversation: the agent is started (a running one reads it live)
+  events.on('refine', ({ teamId, request: r }) =>
+    queue(teamId, 'refine', r.id, { id: r.id, spec_id: r.specId, kind: r.kind, task: r.task.slice(0, 300), by: r.requestedBy }),
+  );
+  events.on('chat', ({ teamId, thread: t, from, message }) => {
+    if (from === 'person' && !agentListening(t.id))
+      queue(teamId, 'refine', `chat:${t.id}`, { chat: t.id, spec_id: t.specId, topic: t.topic, by: message?.author ?? t.starter });
   });
   events.on('resumed', ({ teamId }) => queue(teamId, 'resume', 'resume', { at: new Date().toISOString() }));
   const sweep = setInterval(() => {

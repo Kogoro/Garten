@@ -1,6 +1,6 @@
 # Plan: Specs gemeinsam mit dem Agenten entwickeln
 
-Stand: November 2026 · Status: Vorschlag, noch nicht umgesetzt
+Stand: November 2026 · Status: **umgesetzt** (Stufen 1–4, mit den Entscheidungen unten) – wie es funktioniert, steht in der [Referenz](REFERENCE.de.md#specs-gemeinsam-mit-agenten-schreiben).
 
 ## Worum es geht
 
@@ -73,12 +73,12 @@ Jede Stufe ist für sich nützlich und lässt sich einzeln ausliefern.
 - Er erfindet keine fachlichen Fakten. Offene Fachfragen gehen als Entscheidung an eine Person.
 - Er hält sich an das Rate-Limit für Schreibzugriffe. Vorschläge zählen dabei wie Entwurfsänderungen.
 
-## Offene Entscheidungen
+## Entscheidungen
 
-1. **Vorschlagsmodus als Standard?** Möglich sind _Agents suggest_ für alle Teams oder als Opt-in pro Team. Empfehlung: Standard für neue Teams, bestehende Teams behalten das heutige Verhalten.
-2. **Wer darf Aufträge erteilen?** Editoren oder nur Approver? Empfehlung: Editoren, weil es um Entwürfe geht.
-3. **Wie streng ist die Reifeprüfung?** Nur warnen, oder je Team einstellbar blockieren? Empfehlung: warnen; blockieren erst, wenn die Kennzahlen zeigen, dass die Prüfung trifft.
-4. **Interview synchron oder asynchron?** Möglich ist ein Live-Chat in der App (braucht einen Agenten, der während der Sitzung läuft) oder Runden über Entscheidungen (funktioniert auch offline und vom Handy). Empfehlung: asynchron über Entscheidungen, weil das zum bestehenden Modell passt.
+1. **Vorschlagsmodus:** Agenten schlagen vor, Personen wenden an – Standard für alle Teams. Ein Team-Admin kann pro Team auf _Agents change drafts directly_ umstellen.
+2. **Wer Aufträge erteilt:** Editoren und Approver – aus dem Spec, aus einem Feedback-Eintrag und aus einer verfehlten Wirkung.
+3. **Reifeprüfung:** Standard ist ein Hinweis; pro Team lässt sich einstellen, dass _Let it bloom_ bei Warnungen blockiert.
+4. **Gespräch:** Live-Chat, den Personen und Agenten anstoßen können; das Interview ist ein Gespräch der Art `interview`.
 
 ## Reihenfolge und Aufwand (grob)
 

@@ -12,6 +12,7 @@
 ## Why Garten
 
 - **Agents build from what you approved, not from a chat log.** A spec is a private draft until an approver lets it bloom. Only then do agents see it – as a fixed version they can cite.
+- **Write specs together with an agent.** Ask an agent to improve a draft, review it or act on feedback, or talk with it live; it suggests changes you apply section by section. A readiness check says whether a spec can be built without asking – as a hint, or as a gate before it blooms.
 - **Agents ask instead of guessing.** When a spec leaves a choice open, the agent asks. The question lands on _Today_, you answer (also offline), and the answer can go straight into the spec.
 - **You see what was built – and accept it.** Agents report every requirement and acceptance criterion as met, deviating or open, with evidence and re-runnable checks. An approver accepts the build or sends it back with a note, straight onto the agents' work list.
 - **You see what it changed.** Specs name their outcomes; agents make each one measurable, monitoring reports the numbers, and an outcome off target comes back to _Today_ – the loop from use back to the spec is closed.

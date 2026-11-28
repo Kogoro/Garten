@@ -13,6 +13,7 @@ import { Icon, ago, toast, touched, useStore } from '../ui';
 import { ApproveButton } from './ItemEditor';
 import { ReportSheet, implState } from '../reports';
 import { specOutcomes } from '@shared/criteria.js';
+import { AskAgentSheet, specReadiness } from '../pairing';
 import type { Item } from '../store/types';
 
 /** The name of an agent, from a report or question (via), a claim (by) or the server's agent list (name). */
@@ -21,7 +22,7 @@ const BED = 5;
 
 type Card = {
   key: string;
-  kind: 'decision' | 'feedback' | 'approve' | 'review' | 'outcome' | 'term' | 'rule';
+  kind: 'decision' | 'feedback' | 'approve' | 'review' | 'outcome' | 'chat' | 'suggestion' | 'term' | 'rule';
   agent: boolean;
   node: ReactNode;
 };
@@ -48,6 +49,17 @@ function useCards(openReport: (specId: string) => void = () => {}): Card[] {
       .filter((x) => x.status === 'approved' && implState(x, S.latestReport(x.id)).review === 'waiting')
       .sort((a, b) => Date.parse(S.latestReport(a.id).createdAt) - Date.parse(S.latestReport(b.id).createdAt))
       .forEach((x) => cards.push({ key: `v:${x.id}`, kind: 'review', agent: true, node: <ReviewCard i={x} onOpen={openReport} /> }));
+  }
+  if (S.can('write')) {
+    // writing specs together: an agent waits for an answer in a conversation, or suggests changes to a draft
+    S.openChats()
+      .filter((c) => c.waitingFor === 'person')
+      .forEach((c) => cards.push({ key: `c:${c.id}`, kind: 'chat', agent: true, node: <ChatCard c={c} /> }));
+    const bySpec = new Map<string, any[]>();
+    for (const sg of S.openSuggestions()) bySpec.set(sg.specId, [...(bySpec.get(sg.specId) ?? []), sg]);
+    bySpec.forEach((list, specId) =>
+      cards.push({ key: `s:${specId}`, kind: 'suggestion', agent: true, node: <SuggestionCard specId={specId} list={list} /> }),
+    );
   }
   if (S.can('write'))
     S.outcomesOffTarget().forEach((c) =>
@@ -76,6 +88,12 @@ function ApproveCard({ i }: { i: Item }) {
       <h2 className="tc-title">{i.title} is ready to bloom</h2>
       <p className="muted">
         {i.status === 'approved' ? `Edited since v${i.version}.` : 'A seed with a title.'} Once it blooms, agents can read it.
+        {(() => {
+          const r = specReadiness(S, i);
+          return r.ready
+            ? ' Ready: agents can build it without asking.'
+            : ` ${r.warnings} readiness warning${r.warnings === 1 ? '' : 's'}.`;
+        })()}
       </p>
       <div className="tc-acts">
         <Link className="btn" to={`/spec/${encodeURIComponent(i.id)}`}>
@@ -121,12 +139,76 @@ function ReviewCard({ i, onOpen }: { i: Item; onOpen: (specId: string) => void }
   );
 }
 
+/** An agent waits for an answer in a conversation about a spec (it started it, or it answered). */
+function ChatCard({ c }: { c: any }) {
+  const S = useStore();
+  const spec = S.get(c.specId);
+  return (
+    <article className="tcard" data-chat={c.id}>
+      <div className="tc-from">
+        <span className="who agent">
+          <Icon name="agent" size={13} />
+        </span>
+        <span>
+          {c.last?.author ?? c.starter ?? 'An agent'} · <span className="mono">{c.specId}</span>
+          {c.last?.at ? ` · ${ago(Date.parse(c.last.at))}` : ''}
+        </span>
+      </div>
+      <h2 className="tc-title">
+        {c.startedBy === 'agent' && c.last?.seq === 1 ? 'An agent wants to talk' : 'The agent answered'}: {c.topic}
+      </h2>
+      <p className="muted">{c.last ? `“${String(c.last.text).slice(0, 220)}”` : spec?.title}</p>
+      <div className="tc-acts">
+        <Link className="btn primary" data-act="chat-open" to={`/spec/${encodeURIComponent(c.specId)}?chat=${encodeURIComponent(c.id)}`}>
+          Answer
+        </Link>
+      </div>
+    </article>
+  );
+}
+
+/** An agent suggests changes to a draft: a person applies or discards them in the spec. */
+function SuggestionCard({ specId, list }: { specId: string; list: any[] }) {
+  const S = useStore();
+  const spec = S.get(specId);
+  const n = list.reduce((a, sg) => a + sg.sections.filter((x: any) => x.state === 'open').length + (sg.title ? 1 : 0), 0);
+  return (
+    <article className="tcard" data-suggestions={specId}>
+      <div className="tc-from">
+        <span className="who agent">
+          <Icon name="agent" size={13} />
+        </span>
+        <span>
+          {list[0].via ?? list[0].author ?? 'An agent'} · <span className="mono">{specId}</span> ·{' '}
+          {ago(Date.parse(list[list.length - 1].createdAt))}
+        </span>
+      </div>
+      <h2 className="tc-title">
+        {n} suggested change{n === 1 ? '' : 's'} to {spec?.title || specId}
+      </h2>
+      <p className="muted">
+        {list
+          .flatMap((sg) => sg.sections.filter((x: any) => x.state === 'open').map((x: any) => x.name || 'Intro'))
+          .slice(0, 6)
+          .join(' · ')}
+        . Apply or discard them section by section.
+      </p>
+      <div className="tc-acts">
+        <Link className="btn primary" data-act="suggestions-open" to={`/spec/${encodeURIComponent(specId)}`}>
+          Review
+        </Link>
+      </div>
+    </article>
+  );
+}
+
 /** An outcome measured in use missed its target: back to the people who write the spec (the closed loop). */
 function OutcomeCard({ c }: { c: any }) {
   const S = useStore();
   const spec = S.get(c.specId);
   const o = spec ? specOutcomes(spec.body).find((x) => x.id === c.outcome) : null;
   const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState(false);
   const ack = async () => {
     setBusy(true);
     try {
@@ -160,10 +242,16 @@ function OutcomeCard({ c }: { c: any }) {
         <Link className="btn primary" to={`/spec/${encodeURIComponent(c.specId)}`}>
           Open spec
         </Link>
+        {spec && (
+          <button type="button" className="btn" data-act="outcome-ask" onClick={() => setAsk(true)}>
+            Ask an agent
+          </button>
+        )}
         <button type="button" className="btn" data-act="outcome-ack" disabled={busy} onClick={ack}>
           Seen
         </button>
       </div>
+      {ask && <AskAgentSheet specId={c.specId} checkName={c.name} onClose={() => setAsk(false)} />}
     </article>
   );
 }
@@ -211,12 +299,14 @@ function headline(cards: Card[]) {
     a = cards.filter((c) => c.kind === 'approve').length,
     v = cards.filter((c) => c.kind === 'review').length,
     o = cards.filter((c) => c.kind === 'outcome').length,
-    p = cards.length - q - a - v - o;
+    w = cards.filter((c) => c.kind === 'chat' || c.kind === 'suggestion').length,
+    p = cards.length - q - a - v - o - w;
   const parts = [
     q && `${q} question${q > 1 ? 's' : ''} from agents`,
     a && `${a} approval${a > 1 ? 's' : ''}`,
     v && `${v} build${v > 1 ? 's' : ''} to review`,
     o && `${o} outcome${o > 1 ? 's' : ''} off target`,
+    w && `${w} thing${w > 1 ? 's' : ''} to write with an agent`,
     p && `${p} proposal${p > 1 ? 's' : ''}`,
   ].filter(Boolean) as string[];
   if (parts.length > 2)
@@ -534,7 +624,7 @@ export function TodayPage() {
 export function QueuePage() {
   const [report, setReport] = useState<string | null>(null);
   const cards = useCards(setReport);
-  const [f, setF] = useState<'all' | 'questions' | 'approvals' | 'proposals' | 'outcomes'>('all');
+  const [f, setF] = useState<'all' | 'questions' | 'approvals' | 'proposals' | 'outcomes' | 'writing'>('all');
   const kindOf = (c: Card) =>
     c.kind === 'approve' || c.kind === 'review'
       ? 'approvals'
@@ -542,7 +632,9 @@ export function QueuePage() {
         ? 'proposals'
         : c.kind === 'outcome'
           ? 'outcomes'
-          : 'questions';
+          : c.kind === 'chat' || c.kind === 'suggestion'
+            ? 'writing'
+            : 'questions';
   const n = (k: string) => cards.filter((c) => k === 'all' || kindOf(c) === k).length;
   const shown = f !== 'all' && !n(f) ? 'all' : f;
   return (
@@ -558,8 +650,8 @@ export function QueuePage() {
                 <Icon name="back" size={16} /> Today
               </Link>
               <div className="seg" role="group" aria-label="Show">
-                {(['all', 'questions', 'approvals', 'proposals', 'outcomes'] as const)
-                  .filter((k) => k !== 'outcomes' || n(k) > 0)
+                {(['all', 'questions', 'approvals', 'proposals', 'writing', 'outcomes'] as const)
+                  .filter((k) => (k !== 'outcomes' && k !== 'writing') || n(k) > 0)
                   .map((k) => (
                     <button key={k} type="button" className="filter" aria-pressed={shown === k} onClick={() => setF(k)}>
                       {k[0].toUpperCase() + k.slice(1)} {n(k)}

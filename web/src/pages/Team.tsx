@@ -824,6 +824,7 @@ function AgentSetup({ teamName, mcpUrl }: { teamName: string; mcpUrl: string }) 
         </button>
       </div>
       <CiSetup baseUrl={mcpUrl.replace(/\/mcp$/, '')} />
+      <PairingSetup />
     </div>
   );
 }
@@ -865,6 +866,76 @@ function CiSetup({ baseUrl }: { baseUrl: string }) {
           <input type="checkbox" id="ci-required" checked={!!t?.ciRequired} onChange={(e) => toggle(e.target.checked)} /> Only CI results
           prove a check (an agent’s own “pass” leaves it unverified)
         </label>
+      )}
+    </>
+  );
+}
+
+/** Writing specs together with agents: whether agents suggest or write drafts, and whether the readiness check blocks. */
+function PairingSetup() {
+  const S = useStore();
+  const t = S.team();
+  const save = async (patch: any, msg: string) => {
+    try {
+      await S.teamApi('PATCH', '', patch);
+      await S.refreshMe();
+      toast(msg);
+    } catch (e: any) {
+      toast(e instanceof TypeError ? 'This needs a connection to the server.' : e.message);
+    }
+  };
+  const mode = t?.agentEditMode ?? 'suggest';
+  return (
+    <>
+      <div className="sect-title">
+        <span>5 · Writing specs with agents</span>
+      </div>
+      <p className="note">
+        People ask an agent for help from a spec, a feedback entry or an outcome off target, or talk with it live. Agents can start a
+        conversation, too.
+      </p>
+      {S.can('admin') ? (
+        <>
+          <div className="seg" role="group" aria-label="What agents do with drafts">
+            <button
+              type="button"
+              className="filter"
+              data-edit-mode="suggest"
+              aria-pressed={mode === 'suggest'}
+              onClick={() => save({ agentEditMode: 'suggest' }, 'Agents suggest – people apply')}
+            >
+              Agents suggest, people apply
+            </button>
+            <button
+              type="button"
+              className="filter"
+              data-edit-mode="direct"
+              aria-pressed={mode === 'direct'}
+              onClick={() => save({ agentEditMode: 'direct' }, 'Agents change drafts directly')}
+            >
+              Agents change drafts directly
+            </button>
+          </div>
+          <label className="check">
+            <input
+              type="checkbox"
+              id="readiness-block"
+              checked={!!t?.readinessBlock}
+              onChange={(e) =>
+                save(
+                  { readinessBlock: e.target.checked },
+                  e.target.checked ? 'A spec blooms only without readiness warnings' : 'Readiness warnings are hints again',
+                )
+              }
+            />{' '}
+            A spec blooms only when the readiness check has no warnings (otherwise it only warns)
+          </label>
+        </>
+      ) : (
+        <p className="muted">
+          {mode === 'suggest' ? 'Agents suggest changes to drafts; people apply them.' : 'Agents change drafts directly.'}{' '}
+          {t?.readinessBlock ? 'Specs bloom only without readiness warnings.' : 'Readiness warnings are hints.'}
+        </p>
       )}
     </>
   );

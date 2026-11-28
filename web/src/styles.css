@@ -7931,3 +7931,150 @@ details.row > :not(summary) {
 .notice-row .btns {
   flex: none;
 }
+
+/* writing specs together with an agent: suggestions, readiness, conversations */
+.pairing {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 12px;
+}
+.pairing:empty {
+  display: none;
+}
+.pairing-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pairing-bar .grow {
+  flex: 1;
+}
+.chip-x {
+  border: 0;
+  background: none;
+  color: inherit;
+  margin-left: 4px;
+  padding: 0 2px;
+  cursor: pointer;
+  font: inherit;
+}
+.sg {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+}
+.sg-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sg-head .grow {
+  flex: 1;
+  min-width: 160px;
+  display: grid;
+}
+.sg-head small {
+  color: var(--muted);
+}
+.sg-sec {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  display: grid;
+  gap: 6px;
+}
+.sg-sec[data-state='applied'],
+.sg-sec[data-state='discarded'] {
+  opacity: 0.6;
+}
+.sg-name {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-weight: 600;
+  font-size: 14px;
+}
+.sg-why {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.sg-diff {
+  display: grid;
+  gap: 4px;
+}
+.sg-before,
+.sg-after {
+  display: block;
+  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 6px 8px;
+  border-radius: 8px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.sg-before {
+  background: var(--red-bg);
+  color: var(--text);
+}
+.sg-after {
+  background: var(--tint);
+  color: var(--text);
+}
+.readiness {
+  display: grid;
+  gap: 6px;
+}
+.rd-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.rd-list li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.rd-list .chip {
+  flex: none;
+}
+.chat {
+  display: grid;
+  gap: 8px;
+  max-height: 50vh;
+  overflow-y: auto;
+  padding: 4px 2px;
+  margin: 8px 0;
+}
+.chat-msg {
+  max-width: 85%;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--tint);
+}
+.chat-msg.person {
+  justify-self: end;
+  background: var(--blue-bg);
+}
+.chat-msg p {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-msg small {
+  color: var(--muted);
+}
+.chat-form {
+  display: grid;
+  gap: 8px;
+}

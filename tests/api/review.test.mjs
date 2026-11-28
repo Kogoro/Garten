@@ -244,9 +244,9 @@ describe('review: the agent trigger hears about a build sent back', () => {
     const nt = (await c.post('/api/teams', { name: 'Fresh team' })).data;
     const ntId = nt.team?.id ?? nt.id;
     assert.ok(ntId, JSON.stringify(nt));
-    assert.deepEqual((await c.get(`/api/teams/${ntId}`)).data.team.hook.events, ['release', 'answer', 'review']);
+    assert.deepEqual((await c.get(`/api/teams/${ntId}`)).data.team.hook.events, ['release', 'answer', 'review', 'refine']);
     r = await c.req('PATCH', `/api/teams/${t}`, {
-      hook: { url: `http://127.0.0.1:${hook.address().port}/fire`, format: 'full', events: ['release', 'answer', 'review'] },
+      hook: { url: `http://127.0.0.1:${hook.address().port}/fire`, format: 'full', events: ['release', 'answer', 'review', 'refine'] },
     });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     await c.push([
@@ -275,5 +275,17 @@ describe('review: the agent trigger hears about a build sent back', () => {
     assert.equal(got[0].event, 'review');
     assert.equal(got[0].returned[0].spec_id, 'SPEC-001');
     assert.match(got[0].text, /Sent back after review[\s\S]*Handle the empty cart/);
+    // asking an agent for help with a draft, and a person writing in a conversation, start the agent, too
+    got.length = 0;
+    await c.push([{ id: 'SPEC-002', kind: 'spec', baseRev: 0, fields: { title: 'Draft', body: '## GOAL\nx\n' } }]);
+    r = await c.post(`/api/teams/${t}/requests`, { specId: 'SPEC-002', task: 'Add acceptance criteria' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await c.post(`/api/teams/${t}/chats`, { specId: 'SPEC-002', text: 'Can we talk about scope?' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    for (let i = 0; i < 40 && !got.length; i++) await new Promise((x) => setTimeout(x, 100));
+    assert.equal(got.length, 1);
+    assert.equal(got[0].event, 'refine');
+    assert.equal(got[0].refine.length, 2);
+    assert.match(got[0].text, /Asked to help with a spec[\s\S]*Add acceptance criteria[\s\S]*wrote in the conversation/);
   });
 });

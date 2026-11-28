@@ -48,7 +48,7 @@ export function createTeam({ name, key, createdBy = null }) {
   if (!/^[A-Z][A-Z0-9]{1,7}$/.test(key)) throw new TeamError('Team key: 2–8 letters/digits, starting with a letter (e.g. BILL)');
   if (getTeamByKey(key)) throw new TeamError('A team with this key already exists', 409);
   const id = randomUUID();
-  sql("INSERT INTO teams (id,key,name,created_at,created_by,hook_events) VALUES (?,?,?,?,?,'release,answer,review')").run(
+  sql("INSERT INTO teams (id,key,name,created_at,created_by,hook_events) VALUES (?,?,?,?,?,'release,answer,review,refine')").run(
     id,
     key,
     name,
@@ -68,6 +68,15 @@ export function renameTeam(id, name) {
 }
 export function setCiRequired(id, on) {
   sql('UPDATE teams SET ci_required=? WHERE id=?').run(on ? 1 : 0, id);
+  return getTeam(id);
+}
+export function setAgentEditMode(id, mode) {
+  if (!['suggest', 'direct'].includes(mode)) throw new TeamError('agentEditMode must be suggest or direct');
+  sql('UPDATE teams SET agent_edit_mode=? WHERE id=?').run(mode, id);
+  return getTeam(id);
+}
+export function setReadinessBlock(id, on) {
+  sql('UPDATE teams SET readiness_block=? WHERE id=?').run(on ? 1 : 0, id);
   return getTeam(id);
 }
 export function setAgentPaused(id, on) {

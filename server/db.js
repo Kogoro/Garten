@@ -541,6 +541,73 @@ const MIGRATIONS = [
     // teams that hear about answers want to hear about implementations sent back, too
     db.exec("UPDATE teams SET hook_events = hook_events || ',review' WHERE (',' || hook_events || ',') LIKE '%,answer,%'");
   },
+  /* 9 */ () => {
+    // writing specs together with an agent (server/pairing.js, docs/PLAN-SPEC-PAIRING.de.md)
+    db.exec(`
+      -- suggest: an agent's change to a draft spec becomes a suggestion a person applies per section; direct: it is written at once
+      ALTER TABLE teams ADD COLUMN agent_edit_mode TEXT NOT NULL DEFAULT 'suggest';
+      -- 1 = "Let it bloom" is refused while the readiness check warns
+      ALTER TABLE teams ADD COLUMN readiness_block INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE refine_requests (                         -- a person asks an agent to work on a spec draft
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        spec_id TEXT NOT NULL,
+        kind TEXT NOT NULL,                                  -- refine | review | outcome | feedback
+        task TEXT NOT NULL,
+        context TEXT NOT NULL DEFAULT '',                    -- feedback text, measurements … (data for the agent)
+        feedback_id TEXT,
+        status TEXT NOT NULL DEFAULT 'open',                 -- open | done | withdrawn
+        summary TEXT NOT NULL DEFAULT '',
+        requested_by TEXT,
+        created_at TEXT NOT NULL,
+        done_at TEXT,
+        done_by TEXT
+      );
+      CREATE INDEX refine_team ON refine_requests(team_id, status);
+      CREATE TABLE suggestions (                             -- an agent's change to a draft, applied by a person section by section
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        spec_id TEXT NOT NULL,
+        base_rev INTEGER NOT NULL,
+        title TEXT,                                          -- a new title, or NULL
+        sections TEXT NOT NULL,                              -- JSON [{ name, before, after, why, state: open|applied|discarded|stale }]
+        why TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open',                 -- open | done
+        refine_id TEXT,
+        author TEXT,
+        via TEXT,
+        created_at TEXT NOT NULL,
+        decided_by TEXT,
+        decided_at TEXT
+      );
+      CREATE INDEX suggestions_spec ON suggestions(team_id, spec_id, status);
+      CREATE TABLE chat_threads (                            -- a live conversation about a spec between people and an agent
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        spec_id TEXT NOT NULL,
+        topic TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'chat',                   -- chat | interview
+        started_by TEXT NOT NULL,                            -- person | agent
+        starter TEXT,
+        status TEXT NOT NULL DEFAULT 'open',                 -- open | closed
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX chat_team ON chat_threads(team_id, status);
+      CREATE TABLE chat_messages (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        author_kind TEXT NOT NULL,                           -- person | agent
+        author TEXT,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX chat_msgs ON chat_messages(thread_id, seq);
+    `);
+    // teams that hear about answers want to hear about requests for help with a draft, too
+    db.exec("UPDATE teams SET hook_events = hook_events || ',refine' WHERE (',' || hook_events || ',') LIKE '%,answer,%'");
+  },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 

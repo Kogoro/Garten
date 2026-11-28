@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { FormError, Sheet } from './dialogs';
+import { AskAgentSheet } from './pairing';
 import type { FbPatch } from './store/core';
 import { Icon, ago, toast, useStore } from './ui';
 import { RuleSheet } from './guardrails';
@@ -190,8 +191,10 @@ export function FbItem({ f, version, showSpec, act }: { f: any; version?: number
 function FeedbackActions({ f, act }: { f: any; act: Act }) {
   const [reply, setReply] = useState(f.reply ?? '');
   const [rule, setRule] = useState(false);
+  const [ask, setAsk] = useState(false);
   return (
     <>
+      {ask && <AskAgentSheet specId={f.specId} feedback={f} onClose={() => setAsk(false)} />}
       {rule && <RuleSheet initial={f.text} source={`${f.via ?? f.author}'s feedback on ${f.specId}`} onClose={() => setRule(false)} />}
       <div className="fb-acts">
         <label className="sr" htmlFor={`rp-${f.id}`}>
@@ -234,6 +237,17 @@ function FeedbackActions({ f, act }: { f: any; act: Act }) {
                 </button>
               )}
             </>
+          )}
+          {f.status === 'open' && (
+            <button
+              className="btn small"
+              type="button"
+              data-act="fb-ask-agent"
+              title="Ask an agent to change the draft so this is resolved"
+              onClick={() => setAsk(true)}
+            >
+              Ask an agent
+            </button>
           )}
           <button
             className="btn small"

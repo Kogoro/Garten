@@ -9,6 +9,7 @@ import { activeClaims } from './agents.js';
 import { ruleSnapshot, rulesChanged } from '../shared/guardrails.js';
 import { steeringOf } from './steering.js';
 import { effectiveRules } from './sharing.js';
+import { listRequests, listChats, editMode } from './pairing.js';
 
 export const REPORT_STATUSES = ['implemented', 'partial', 'blocked', 'in_progress'];
 export const CRITERION_STATUSES = ['met', 'deviating', 'open'];
@@ -253,7 +254,7 @@ export function latestReports(teamId, bySpec = checksBySpec(teamId)) {
 }
 
 /** What is left to do, from the agent's point of view: released specs without a current "implemented" report, and decisions. */
-export async function workList(team, agentKey = null) {
+export async function workList(team, agentKey = null, { pairing = true } = {}) {
   const t = team.id;
   if (team.row.agent_paused) {
     return {
@@ -434,8 +435,52 @@ export async function workList(team, agentKey = null) {
     (a, b) =>
       prio[a.priority ?? 'normal'] - prio[b.priority ?? 'normal'] || rank[a.state] - rank[b.state] || a.spec_id.localeCompare(b.spec_id),
   );
+  // writing specs together: drafts a person asked for help with, and conversations that wait for an agent
+  const refine = (pairing ? listRequests(t) : []).map((r) => {
+    const spec = store.getItem(t, r.specId);
+    const claim = claims[r.specId];
+    return {
+      request_id: r.id,
+      spec_id: r.specId,
+      title: spec?.title ?? '',
+      kind: r.kind,
+      task: r.task,
+      ...(r.context ? { context: r.context } : {}),
+      requested_by: r.requestedBy,
+      at: r.createdAt,
+      ...(spec ? { draft_rev: spec.rev, released_version: spec.version || null } : {}),
+      ...(claim && claim.agent !== agentKey ? { claimed_by_other_agent: claim.by } : {}),
+    };
+  });
+  const chats = (pairing ? listChats(t) : [])
+    .filter((c) => c.waitingFor === 'agent')
+    .map((c) => ({
+      chat_id: c.id,
+      spec_id: c.specId,
+      topic: c.topic,
+      kind: c.kind,
+      started_by: c.startedBy,
+      ...(c.last ? { last_message: { from: c.last.from, author: c.last.author, text: c.last.text.slice(0, 500), at: c.last.at } } : {}),
+    }));
   return {
     team: team.name,
+    ...(refine.length
+      ? {
+          refine,
+          refine_note: `A person asked for help with these specs. Claim the spec (claim_spec), read it with get_spec draft=true, do what the task says and end with finish_request. ${
+            editMode(team) === 'suggest'
+              ? 'This team applies agent changes itself: update_draft_spec records your change as a suggestion per section – give a reason per section (section_why).'
+              : 'This team lets agents write drafts directly: update_draft_spec changes the draft.'
+          } Open questions go to the person in a conversation (start_chat) or as request_decision. kind review = do not change the draft, answer with add_feedback; kind outcome = the spec misses an outcome in use – the context has the measurements.`,
+        }
+      : {}),
+    ...(chats.length
+      ? {
+          chats,
+          chats_note:
+            'People wait for you in these conversations. Read with read_chat (wait_seconds keeps you in the conversation), answer with send_chat_message, and stay until the person is done or closes it.',
+        }
+      : {}),
     released_specs: specs.length,
     up_to_date: done,
     work,

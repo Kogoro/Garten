@@ -61,6 +61,7 @@ export type Garden = {
   claims?: Record<string, any>;
   steering?: Record<string, Steering>;
   guardrailDrift?: Record<string, string[]>;
+  pairing?: { requests: any[]; suggestions: any[]; chats: any[] };
 };
 export type Steering = { priority: 'high' | 'normal' | 'low'; hold: boolean; holdNote?: string; depends: string[] };
 const mapOf = (tid: string): Map<string, Item> => {
@@ -644,6 +645,19 @@ export async function sync() {
   }
 }
 
+/** Syncs until this item has reached the server (waits for a sync already on its way). Throws when it cannot. */
+export async function flushItem(id: string) {
+  for (let i = 0; i < 60; i++) {
+    const it = state.items.get(id);
+    if (it && !isPending(it)) return;
+    if (it?.conflict) throw new Error(`${id} has a conflict – resolve it first.`);
+    if (!navigator.onLine) throw new TypeError('offline');
+    if (!state.syncing) await sync();
+    else await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`${id} did not reach the server yet – try again in a moment.`);
+}
+
 async function syncTeam(tid: string) {
   const map = mapOf(tid);
   const sent = [...map.values()].filter((i) => isPending(i) && !i.conflict);
@@ -1160,6 +1174,7 @@ async function adoptGarden(tid: string, data: any, sent: FbOp[]) {
       agents: data.garden.agents,
       claims: data.garden.claims ?? {},
       steering: data.garden.steering ?? {},
+      pairing: data.garden.pairing ?? { requests: [], suggestions: [], chats: [] },
       guardrailDrift: data.garden.guardrailDrift ?? {},
     };
     for (const op of left) g.feedback = g.feedback.map((f) => (f.id === op.id ? applyOp(f, op, state.me?.name) : f));
@@ -1243,6 +1258,48 @@ export async function ackOutcome(specId: string, name: string) {
   }
   emit();
   return r.check;
+}
+// ---- writing specs together with an agent (needs a connection; what the server knows is kept for offline reading)
+const pairingOf = () => state.garden[state.teamId]?.pairing ?? { requests: [], suggestions: [], chats: [] };
+/** Open requests for help (all, or of one spec). */
+export const openRequests = (specId?: string): any[] => pairingOf().requests.filter((r: any) => !specId || r.specId === specId);
+/** Open suggestions of agents for a spec draft. */
+export const openSuggestions = (specId?: string): any[] => pairingOf().suggestions.filter((x: any) => !specId || x.specId === specId);
+/** Open conversations (all, or of one spec); waitingFor says whose turn it is. */
+export const openChats = (specId?: string): any[] => pairingOf().chats.filter((c: any) => !specId || c.specId === specId);
+/** Fetches the garden again soon, so lists that changed on the server show up. */
+async function refreshGarden() {
+  const g = state.garden[state.teamId];
+  if (g) g.rev = -1;
+  await sync();
+}
+export async function askAgent(body: { specId: string; task?: string; kind?: string; feedbackId?: string; checkName?: string }) {
+  await flushItem(body.specId); // a draft made on this device has to reach the server first
+  const r: any = await teamApi('POST', '/requests', body);
+  await refreshGarden();
+  return r.request;
+}
+export async function withdrawRequest(id: string) {
+  await teamApi('POST', `/requests/${encodeURIComponent(id)}/withdraw`);
+  await refreshGarden();
+}
+/** Applies (or discards) sections of a suggestion; "#title" stands for the title. The draft comes back through sync. */
+export async function decideSuggestion(id: string, verdict: 'apply' | 'discard', sections?: string[]) {
+  const r: any = await teamApi('POST', `/suggestions/${encodeURIComponent(id)}/${verdict}`, sections ? { sections } : {});
+  await refreshGarden();
+  return r as { suggestion: any; stale: string[] };
+}
+export async function startChat(body: { specId: string; text?: string; topic?: string; kind?: 'chat' | 'interview' }) {
+  await flushItem(body.specId); // a draft made on this device has to reach the server first
+  const r: any = await teamApi('POST', '/chats', body);
+  await refreshGarden();
+  return r.chat;
+}
+export const readChat = (id: string, after = 0): Promise<any> => teamApi('GET', `/chats/${encodeURIComponent(id)}?after=${after}`);
+export const sendChat = (id: string, text: string): Promise<any> => teamApi('POST', `/chats/${encodeURIComponent(id)}/messages`, { text });
+export async function closeChat(id: string) {
+  await teamApi('POST', `/chats/${encodeURIComponent(id)}/close`);
+  await refreshGarden();
 }
 export const dismissGardenNotice = () => {
   state.gardenNotice = null;
