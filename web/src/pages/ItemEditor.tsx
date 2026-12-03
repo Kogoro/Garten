@@ -15,7 +15,8 @@ import { newDefinitions, termPrefill } from '../derive';
 import { openMenu, useUi } from '../state';
 import type { Item } from '../store/types';
 import { FeedbackBody } from '../feedback';
-import { ImplChip, ReportBody, implState } from '../reports';
+import { ImplChip, Outcomes, ReportBody, implState } from '../reports';
+import { PairingStrip, specReadiness } from '../pairing';
 import { Tabs } from '../Tabs';
 import { Icon, ago, toast, touched, useStore } from '../ui';
 
@@ -237,8 +238,22 @@ async function checkWords(i: Item, S: Store, go: string, keep: string): Promise<
 async function approve(i: Item, S: Store) {
   if (i.kind === 'spec' && !i.title.trim()) return toast('Add a title first');
   if (!(await checkWords(i, S, 'approve', 'Let it bloom anyway'))) return;
+  // the readiness check: a hint by default (shown above the content and here); where the team wants it, it blocks (the server refuses, too)
+  const r = i.kind === 'spec' ? specReadiness(S, S.get(i.id) ?? i) : null;
+  if (r && !r.ready && S.team()?.readinessBlock) {
+    await openMenu(
+      `${i.id} is not ready to bloom`,
+      [{ key: 'ok', label: 'Fix it first' }],
+      r.issues
+        .filter((x) => x.level === 'warn')
+        .map((x) => `· ${x.text}`)
+        .join('\n'),
+    );
+    return;
+  }
   S.requestApprove(i.id);
-  toast(S.state.online && !S.state.sessionExpired ? 'Blooming…' : 'Queued, blooms after the next sync');
+  const note = r && !r.ready ? ` – with ${r.warnings} readiness warning${r.warnings === 1 ? '' : 's'}` : '';
+  toast(S.state.online && !S.state.sessionExpired ? `Blooming…${note}` : `Queued, blooms after the next sync${note}`);
 }
 
 export function ApproveButton({ i, S }: { i: Item; S: Store }) {
@@ -776,6 +791,7 @@ export function ItemEditor({ item }: { item: Item }) {
         </div>
       )}
       {isSpec && tab === 'content' && <SpecSharingStrip item={item} />}
+      {isSpec && tab === 'content' && <PairingStrip item={item} />}
       {isSpec && (
         <Tabs
           label="Spec sections"
@@ -792,7 +808,12 @@ export function ItemEditor({ item }: { item: Item }) {
       {isSpec && tab !== 'content' && (
         <div className="ed-scroll">
           <div className="page" id="tabpanel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
-            {tab === 'report' && <ReportBody specId={item.id} />}
+            {tab === 'report' && (
+              <>
+                <ReportBody specId={item.id} />
+                {item.version > 0 && <Outcomes spec={item} />}
+              </>
+            )}
             {tab === 'feedback' && <FeedbackBody specId={item.id} version={item.version} />}
             {tab === 'history' && <HistoryPanel item={item} />}
           </div>

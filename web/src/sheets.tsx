@@ -200,10 +200,29 @@ export function NewSpecSheet({ onClose }: { onClose: Done }) {
   const S = useStore();
   const nav = useNavigate();
   const { lastType, set } = useUi();
-  const pick = (key: string) => {
+  const [withAgent, setWithAgent] = useState(false);
+  const [idea, setIdea] = useState('');
+  const [title, setTitle] = useState('');
+  const [err, setErr] = useState('');
+  const pick = async (key: string) => {
     const s = S.createSpec(key);
     const { [s.id]: _drop, ...modes } = useUi.getState().modes;
     set({ lastType: key, modes });
+    if (withAgent) {
+      // interview: the seed reaches the server first, then the conversation starts and calls the agent
+      S.edit(s.id, { title: title.trim() || idea.trim().split('\n')[0].slice(0, 80) });
+      try {
+        await S.flushItem(s.id);
+        const c = await S.startChat({ specId: s.id, kind: 'interview', topic: `Interview: ${title.trim() || s.id}`, text: idea.trim() });
+        onClose();
+        nav(`/spec/${encodeURIComponent(s.id)}?chat=${encodeURIComponent(c.id)}`);
+      } catch (e: any) {
+        setErr(
+          `${s.id} is created, but the conversation did not start: ${e instanceof TypeError ? 'no connection to the server.' : e.message}`,
+        );
+      }
+      return;
+    }
     onClose();
     nav(`/spec/${encodeURIComponent(s.id)}`);
     setTimeout(() => document.getElementById('title')?.focus(), 80);
@@ -211,8 +230,46 @@ export function NewSpecSheet({ onClose }: { onClose: Done }) {
   return (
     <Sheet onClose={onClose} wide>
       <h2>New spec</h2>
+      {S.can('write') && (
+        <label className="check">
+          <input type="checkbox" id="with-agent" checked={withAgent} onChange={(e) => setWithAgent(e.target.checked)} /> Start with an
+          agent: describe the idea, the agent asks you questions and writes the draft
+        </label>
+      )}
+      {withAgent && (
+        <>
+          <label className="sr" htmlFor="ns-title">
+            Title
+          </label>
+          <input
+            id="ns-title"
+            className="field"
+            placeholder="Title (optional)"
+            value={title}
+            maxLength={200}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+          <label className="sr" htmlFor="ns-idea">
+            The idea
+          </label>
+          <textarea
+            id="ns-idea"
+            className="field"
+            rows={3}
+            maxLength={4000}
+            placeholder="The idea in two or three sentences – who needs what, and why"
+            value={idea}
+            onChange={(e) => setIdea(e.target.value)}
+          />
+        </>
+      )}
+      {err && (
+        <p className="note bad" role="alert">
+          {err}
+        </p>
+      )}
       <p>Pick a type – it decides the starting structure. You can change the type later; the content stays.</p>
-      <TypePicker current={lastType} onPick={pick} />
+      {(!withAgent || idea.trim()) && <TypePicker current={lastType} onPick={pick} />}
     </Sheet>
   );
 }

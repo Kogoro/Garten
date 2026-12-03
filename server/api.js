@@ -41,6 +41,8 @@ import {
   renameTeam,
   setFoundationAuto,
   setCiRequired,
+  setAgentEditMode,
+  setReadinessBlock,
   setAgentPaused,
   setFeedbackMail,
   setFeedbackKeepDays,
@@ -90,7 +92,9 @@ import { listReports, latestReports, guardrailDrift } from './reports.js';
 import { teamMetrics } from './metrics.js';
 import { listAgents, activeClaims } from './agents.js';
 import { steeringOf, setSteering } from './steering.js';
-import { recordRun, listChecks, runHistory, checksBySpec } from './checks.js';
+import { recordRun, listChecks, runHistory, checksBySpec, acknowledgeOutcome } from './checks.js';
+import { reviewReport } from './review.js';
+import * as pairing from './pairing.js';
 import { publicHook, saveHook, testHook } from './hooks.js';
 import { listTypes, createType, updateType, deleteType, TypeError_ } from './specTypes.js';
 import * as store from './store.js';
@@ -196,8 +200,10 @@ async function applyChange(ch, team, user, role) {
       if (f.links) sharing.checkNewLinks(team, f.links, cur?.links); // a link to another team's item needs access to it
       item = store.saveItem(t, f, baseRev, user);
     }
-    if (kind === 'spec' && approve) item = await store.releaseSpec(team, id, user);
-    else if (kind === 'spec' && revoke) item = await store.revokeSpec(team, id, user);
+    if (kind === 'spec' && approve) {
+      pairing.assertReady(team, id); // only where the team blocks "Let it bloom" while the readiness check warns
+      item = await store.releaseSpec(team, id, user);
+    } else if (kind === 'spec' && revoke) item = await store.revokeSpec(team, id, user);
     else if (kind === 'doc' && approve) item = await store.releaseDoc(team, id, user);
     if (kind === 'doc' && item.pinned && !approve) {
       if (team.row.foundation_auto) store.scheduleFoundation(t, id, user); // goes live shortly after the last edit
@@ -231,6 +237,7 @@ async function acceptProposal(team, fb, body, user) {
   if (!spec || spec.kind !== 'spec') throw new store.ApiError(`${fb.specId} no longer exists.`, 404);
   const patch = { status: 'accepted', reply: body.reply };
   if (PROPOSALS[fb.kind] === 'release') {
+    pairing.assertReady(team, spec.id);
     await store.releaseSpec(team, spec.id, user);
     return setFeedback(t, fb.id, patch, user, { execute: true });
   }
@@ -249,6 +256,8 @@ const teamView = (team, role) => ({
   role,
   foundationAuto: !!team.row.foundation_auto,
   ciRequired: !!team.row.ci_required,
+  agentEditMode: team.row.agent_edit_mode ?? 'suggest',
+  readinessBlock: !!team.row.readiness_block,
   agentPaused: !!team.row.agent_paused,
   feedbackMail: !!team.row.feedback_mail,
   feedbackKeepDays: team.row.feedback_keep_days,
@@ -582,6 +591,7 @@ export function apiRouter() {
           agents: listAgents(t),
           claims: activeClaims(t),
           steering: steeringOf(t),
+          pairing: pairing.pairingGarden(t),
           guardrailDrift: Object.fromEntries(
             Object.entries(await guardrailDrift(req.team, reports)).map(([k, v]) => [k, v.map((r) => r.id)]),
           ),
@@ -710,6 +720,119 @@ export function apiRouter() {
       res.json({ steering: out, all: steeringOf(req.team.id) });
     }),
   );
+  // the second gate: approvers accept what an agent reported as implemented, or send it back with a note
+  team.post(
+    '/reviews/:spec',
+    requireTeam('approve'),
+    wrap(async (req, res) => {
+      const b = req.body ?? {};
+      const report = reviewReport(
+        req.team,
+        String(req.params.spec),
+        { verdict: b.verdict, note: b.note, criteria: b.criteria, reportId: b.reportId },
+        req.user,
+      );
+      audit(req, `spec.${report.review.verdict === 'accepted' ? 'accept_build' : 'send_back'}`, {
+        team: req.team.id,
+        target: report.specId,
+        detail: { version: report.specVersion, report: report.id },
+      });
+      res.json({ report });
+    }),
+  );
+  // ---- writing specs together with an agent (server/pairing.js). Editors and approvers ask, apply and talk; everyone reads.
+  team.post(
+    '/requests',
+    requireTeam('write'),
+    wrap(async (req, res) => {
+      const b = req.body ?? {};
+      const out = pairing.requestHelp(
+        req.team,
+        { specId: b.specId, kind: b.kind, task: b.task, context: b.context, feedbackId: b.feedbackId, checkName: b.checkName },
+        req.user,
+      );
+      res.json({ request: out });
+    }),
+  );
+  team.get('/requests', requireTeam('read'), (req, res) =>
+    res.json({
+      requests: pairing.listRequests(req.team.id, {
+        status: req.query.status ? String(req.query.status) : 'open',
+        specId: req.query.spec ? String(req.query.spec) : undefined,
+      }),
+    }),
+  );
+  team.post(
+    '/requests/:id/withdraw',
+    requireTeam('write'),
+    wrap(async (req, res) => res.json({ request: pairing.withdrawRequest(req.team, req.params.id, req.user) })),
+  );
+  team.get('/suggestions', requireTeam('read'), (req, res) =>
+    res.json({
+      suggestions: pairing.listSuggestions(req.team.id, {
+        specId: req.query.spec ? String(req.query.spec) : undefined,
+        status: req.query.status ? String(req.query.status) : 'open',
+      }),
+    }),
+  );
+  team.post(
+    '/suggestions/:id/apply',
+    requireTeam('write'),
+    wrap(async (req, res) => res.json(pairing.applySuggestion(req.team, req.params.id, req.body?.sections, req.user))),
+  );
+  team.post(
+    '/suggestions/:id/discard',
+    requireTeam('write'),
+    wrap(async (req, res) => res.json(pairing.discardSuggestion(req.team, req.params.id, req.body?.sections, req.user))),
+  );
+  team.get('/readiness/:spec', requireTeam('read'), (req, res) =>
+    res.json({ readiness: pairing.specReadiness(req.team, String(req.params.spec)) }),
+  );
+  team.get('/chats', requireTeam('read'), (req, res) =>
+    res.json({
+      chats: pairing.listChats(req.team.id, {
+        status: req.query.status ? String(req.query.status) : 'open',
+        specId: req.query.spec ? String(req.query.spec) : undefined,
+      }),
+    }),
+  );
+  team.post(
+    '/chats',
+    requireTeam('write'),
+    wrap(async (req, res) => {
+      const b = req.body ?? {};
+      res.json({
+        chat: pairing.startChat(
+          req.team,
+          { specId: b.specId, topic: b.topic, text: b.text, kind: b.kind },
+          { kind: 'person', name: req.user.name },
+        ),
+      });
+    }),
+  );
+  team.get('/chats/:id', requireTeam('read'), (req, res) =>
+    res.json(pairing.readChat(req.team.id, req.params.id, Number(req.query.after) || 0)),
+  );
+  team.post(
+    '/chats/:id/messages',
+    requireTeam('write'),
+    wrap(async (req, res) =>
+      res.json({ message: pairing.postMessage(req.team, req.params.id, req.body?.text, { kind: 'person', name: req.user.name }) }),
+    ),
+  );
+  team.post(
+    '/chats/:id/close',
+    requireTeam('write'),
+    wrap(async (req, res) => res.json({ chat: pairing.closeChat(req.team, req.params.id, req.user) })),
+  );
+  // an outcome is off target and a person has seen it: the reminder on Today goes away until it fails anew
+  team.post(
+    '/outcomes/:spec/ack',
+    requireTeam('write'),
+    wrap(async (req, res) =>
+      res.json({ check: acknowledgeOutcome(req.team, String(req.params.spec), String(req.body?.name ?? ''), req.user) }),
+    ),
+  );
   team.get('/metrics', requireTeam('read'), (req, res) => res.json({ metrics: teamMetrics(req.team) }));
   team.get('/checks', requireTeam('read'), (req, res) => {
     const specId = req.query.spec ? String(req.query.spec) : undefined;
@@ -731,6 +854,8 @@ export function apiRouter() {
         t = setFoundationAuto(t.id, !!req.body.foundationAuto);
         if (t.row.foundation_auto) await store.startupSweep(); // catch up on documents edited while auto-release was off
       }
+      if (req.body?.agentEditMode !== undefined) t = setAgentEditMode(t.id, req.body.agentEditMode);
+      if (req.body?.readinessBlock !== undefined) t = setReadinessBlock(t.id, !!req.body.readinessBlock);
       if (req.body?.feedbackMail !== undefined) t = setFeedbackMail(t.id, !!req.body.feedbackMail);
       if (req.body?.feedbackKeepDays !== undefined) t = setFeedbackKeepDays(t.id, req.body.feedbackKeepDays);
       if (req.body?.agentPaused !== undefined) {
@@ -744,7 +869,16 @@ export function apiRouter() {
         team: t.id,
         detail: {
           fields: Object.keys(req.body ?? {}).filter((k) =>
-            ['name', 'foundationAuto', 'feedbackMail', 'feedbackKeepDays', 'hook', 'ciRequired'].includes(k),
+            [
+              'name',
+              'foundationAuto',
+              'feedbackMail',
+              'feedbackKeepDays',
+              'hook',
+              'ciRequired',
+              'agentEditMode',
+              'readinessBlock',
+            ].includes(k),
           ),
           ...(req.body?.hook !== undefined
             ? {

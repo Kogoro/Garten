@@ -59,6 +59,8 @@ export const meSummary = (u) => ({
     foundationAuto: !!team.row.foundation_auto,
     agentPaused: !!team.row.agent_paused,
     ciRequired: !!team.row.ci_required,
+    agentEditMode: team.row.agent_edit_mode ?? 'suggest',
+    readinessBlock: !!team.row.readiness_block,
     feedbackMail: !!team.row.feedback_mail,
     feedbackKeepDays: team.row.feedback_keep_days,
     perms: perms(role),

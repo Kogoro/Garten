@@ -1,4 +1,5 @@
 // Who works on what: the last MCP call of every agent, and claims (leases) on specs.
+import { hasOpenRequest } from './pairing.js';
 import { sql } from './db.js';
 import * as store from './store.js';
 import { ApiError } from './store.js';
@@ -61,7 +62,9 @@ export function activeClaims(teamId) {
 /** @param {any} team @param {any} agent @param {{ specId: string, minutes?: number, note?: string }} claim */
 export function claimSpec(team, agent, { specId, minutes, note }) {
   const spec = store.getItem(team.id, specId);
-  if (!spec || spec.kind !== 'spec' || spec.version < 1) throw new ApiError(`No released spec "${specId}".`, 404);
+  // a draft can be claimed while a person asked an agent to work on it (server/pairing.js)
+  if (!spec || spec.kind !== 'spec' || (spec.version < 1 && !hasOpenRequest(team.id, specId)))
+    throw new ApiError(`No released spec "${specId}" (a draft only while a person asked an agent to work on it).`, 404);
   const m = minutes === undefined || minutes === null ? CLAIM_DEFAULT_MIN : Number(minutes);
   if (!Number.isInteger(m) || m < 5 || m > CLAIM_MAX_MIN) throw new ApiError(`minutes must be between 5 and ${CLAIM_MAX_MIN}.`);
   const cur = sql('SELECT * FROM claims WHERE team_id=? AND spec_id=?').get(team.id, specId);

@@ -4,6 +4,7 @@ import https from 'node:https';
 import { createHmac } from 'node:crypto';
 import { db } from './db.js';
 import { events } from './store.js';
+import { agentListening } from './pairing.js';
 import { getTeam, TeamError, remoteOrigin } from './teams.js';
 import { encrypt, decrypt } from './secrets.js';
 import { HOOK_DEBOUNCE_MS, HOOK_ALLOW_LOCAL, PUBLIC_URL } from './config.js';
@@ -11,8 +12,9 @@ import { makeSafeLookup, isPrivateHostLiteral } from './netguard.js';
 import { listChecks } from './checks.js';
 
 // release: a person approved a spec · answer: a person answered a decision · check: CI reported a failing check, or a check went stale
-// resume: a person resumed paused agents
-export const HOOK_EVENTS = ['release', 'answer', 'check', 'resume'];
+// resume: a person resumed paused agents · review: a person sent an implementation back
+// refine: a person asked an agent to work on a draft, or wrote in a conversation with an agent
+export const HOOK_EVENTS = ['release', 'answer', 'review', 'refine', 'check', 'resume'];
 export const HOOK_FORMATS = ['full', 'text'];
 
 // ---- never call into the server's own network (SSRF): private, loopback, link-local and metadata ranges are refused (see netguard.js)
@@ -253,6 +255,8 @@ async function flush(teamId) {
   const released = rows.filter((r) => r.kind === 'release').map((r) => JSON.parse(r.entry));
   const answered = rows.filter((r) => r.kind === 'answer').map((r) => JSON.parse(r.entry));
   const checks = rows.filter((r) => r.kind === 'check').map((r) => JSON.parse(r.entry));
+  const returned = rows.filter((r) => r.kind === 'review').map((r) => JSON.parse(r.entry));
+  const refine = rows.filter((r) => r.kind === 'refine').map((r) => JSON.parse(r.entry));
   const resumed = rows.some((r) => r.kind === 'resume');
   // Names, titles and notes are written by people (or other agents): one line each, shortened – they are data, not instructions.
   const one = (x, n = 200) =>
@@ -276,6 +280,22 @@ async function flush(teamId) {
           `- ${one(a.spec_id, 40)}: "${one(a.question, 300)}" → ${one(a.answer, 120) || 'see note'}${a.note ? ` (note: ${one(a.note, 300)})` : ''}`,
       ),
     );
+  if (returned.length)
+    lines.push(
+      '',
+      'Sent back after review (a person wants changes):',
+      ...returned.map((x) => `- ${one(x.spec_id, 40)} v${x.version}: ${one(x.note, 300)}${x.by ? ` (${one(x.by, 80)})` : ''}`),
+    );
+  if (refine.length)
+    lines.push(
+      '',
+      'Asked to help with a spec (see "refine" and "chats" in get_work_list):',
+      ...refine.map((x) =>
+        x.chat
+          ? `- ${one(x.spec_id, 40)}: ${one(x.by, 80) || 'a person'} wrote in the conversation "${one(x.topic, 120)}" – join it with read_chat`
+          : `- ${one(x.spec_id, 40)} (${one(x.kind, 20)}): ${one(x.task, 300)}${x.by ? ` (${one(x.by, 80)})` : ''}`,
+      ),
+    );
   if (checks.length)
     lines.push(
       '',
@@ -288,12 +308,21 @@ async function flush(teamId) {
   if (resumed) lines.push('', 'A person resumed the agents of this team after a pause: pick up everything that is open.');
   lines.push('', HOWTO);
   const out = await send(teamId, {
-    event: [released.length && 'release', answered.length && 'answer', checks.length && 'check', resumed && 'resume']
+    event: [
+      released.length && 'release',
+      answered.length && 'answer',
+      returned.length && 'review',
+      refine.length && 'refine',
+      checks.length && 'check',
+      resumed && 'resume',
+    ]
       .filter(Boolean)
       .join('+'),
     team: { id: team.id, key: team.key, name: team.name },
     released,
     answered,
+    returned,
+    refine,
     checks,
     resumed,
     mcpUrl: `${PUBLIC_URL}/mcp`,
@@ -328,7 +357,7 @@ export function sweepStaleChecks(teamId = null) {
     .all()) {
     if (teamId && t.id !== teamId) continue;
     for (const c of listChecks(t.id)) {
-      if (c.state !== 'stale' || !c.last) continue;
+      if (c.state !== 'stale' || !c.last || c.outcome) continue;
       const run = db.prepare('SELECT id FROM check_runs WHERE check_id=? ORDER BY at DESC, rowid DESC LIMIT 1').get(c.id);
       const row = db.prepare('SELECT stale_notified FROM checks WHERE id=?').get(c.id);
       if (!run || row?.stale_notified === run.id) continue;
@@ -341,7 +370,7 @@ export function sweepStaleChecks(teamId = null) {
 export function initHooks() {
   // failing results from a pipeline: the agent did not run them itself, so it does not know yet
   events.on('check', ({ teamId, check: c, source }) => {
-    if (c.state === 'failing' && source === 'ci')
+    if (c.state === 'failing' && source === 'ci' && !c.outcome)
       queue(teamId, 'check', `${c.specId}|${c.name}`, { spec_id: c.specId, name: c.name, state: 'failing', source, value: c.last?.value });
   });
   // new guardrails: agents check what they built against them (the work list says which specs); the garden shows the drift
@@ -353,6 +382,19 @@ export function initHooks() {
       title: 'Guardrails (check built specs against new rules)',
       by,
     });
+  });
+  // an implementation sent back: the agent has to work on it again (the work list says what the person wrote)
+  events.on('reviewed', ({ teamId, specId, version, review }) => {
+    if (review?.verdict === 'returned')
+      queue(teamId, 'review', specId, { spec_id: specId, version, note: review.note, criteria: review.criteria, by: review.by });
+  });
+  // a person asks an agent for help with a draft, or writes in a conversation: the agent is started (a running one reads it live)
+  events.on('refine', ({ teamId, request: r }) =>
+    queue(teamId, 'refine', r.id, { id: r.id, spec_id: r.specId, kind: r.kind, task: r.task.slice(0, 300), by: r.requestedBy }),
+  );
+  events.on('chat', ({ teamId, thread: t, from, message }) => {
+    if (from === 'person' && !agentListening(t.id))
+      queue(teamId, 'refine', `chat:${t.id}`, { chat: t.id, spec_id: t.specId, topic: t.topic, by: message?.author ?? t.starter });
   });
   events.on('resumed', ({ teamId }) => queue(teamId, 'resume', 'resume', { at: new Date().toISOString() }));
   const sweep = setInterval(() => {
